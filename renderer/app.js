@@ -1147,7 +1147,7 @@ async function findPapers(btn) {
             <button type="button" class="tf-title" data-open="${esc(p.url)}">${esc(p.title)}</button>
             <div class="tf-meta">${esc(p.venue || 'preprint')}${p.year ? ` · ${p.year}` : ''} · 인용 ${p.cites.toLocaleString()}
               ${conf ? gradeBadge(conf, state.crit) : ''}${i < 3 && p.cites >= 50 ? '<span class="tf-tag">baseline 추천</span>' : ''}</div>
-            ${p.shared.length ? `<div class="tf-shared">겹치는 단어: ${p.shared.map(esc).join(', ')}</div>` : ''}
+            ${p.shared.length ? `<div class="tf-shared">${p.matched ? `‘${esc(p.matched)}’ 주제와 비슷 · ` : ''}겹치는 단어: ${p.shared.map(esc).join(', ')}</div>` : ''}
           </div>
           <button type="button" class="btn ghost small" data-add-memo="${esc(memoLine)}" title="메모에 이 논문 추가">+ 메모</button>
         </div>`;

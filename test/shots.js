@@ -153,13 +153,13 @@ async function takeShots(win, dir) {
     openMineEditor(null, state.today + 1);
     const f = document.querySelector('#mineForm');
     f.querySelector('.topic-finder').open = true;
-    f.topic.value = 'LLM serving KV cache memory management';
+    f.topic.value = 'speculated decoding, moe';
     f.querySelector('[data-find-papers]').click();
     const box = f.querySelector('.tf-results');
     for (let i = 0; i < 120; i++) { await new Promise((r) => setTimeout(r, 1000)); if (box.querySelector('.tf-item, .form-error, .tf-note')) break; }
     const items = [...box.querySelectorAll('.tf-item')].slice(0, 8).map((el) => el.querySelector('.tf-sim b').textContent + ' ' + el.querySelector('.tf-sim span').textContent + ' | ' + el.querySelector('.tf-title').textContent.slice(0, 70) + ' | ' + el.querySelector('.tf-meta').textContent.replace(/\\s+/g, ' ').trim().slice(0, 80));
     const add = box.querySelector('[data-add-memo]'); if (add) add.click();
-    return { head: (box.querySelector('.tf-head') || box).textContent.trim().slice(0, 120), items, memo: f.memo.value.slice(0, 160) };
+    return { head: (box.querySelector('.tf-head') || box).textContent.trim().slice(0, 120), items, memo: f.memo.value.slice(0, 160), drawerTop: getComputedStyle(document.querySelector('#drawerPanel')).top };
   })()`);
   await shot('16-similar');
   await js(`closeDrawer()`);

@@ -28,11 +28,59 @@ result resulting reduce reduces reducing increase increases increasing average s
 const LABEL_STOP = new Set(['model', 'models', 'data', 'learning', 'large', 'system', 'systems']);
 ['model', 'models', 'data', 'learning', 'large', 'scale', 'system', 'systems'].forEach((w) => STOP.delete(w));
 
+// 어미를 떼서 같은 뜻의 단어를 하나로 (speculative·speculated·speculation → specul, decoding·decoder → decod)
+const SUFFIXES = ['izations', 'ization', 'ational', 'ations', 'ation', 'atives', 'ative', 'ments', 'ment', 'ness',
+  'ities', 'ity', 'ively', 'ive', 'ingly', 'ings', 'ing', 'ated', 'ates', 'ate', 'ed', 'ers', 'er', 'ally', 'ly',
+  'ies', 'es', 's'];
 function stem(w) {
-  if (w.length > 4 && w.endsWith('ies')) return `${w.slice(0, -3)}y`;
-  if (w.length > 4 && w.endsWith('sses')) return w.slice(0, -2);
-  if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss') && !w.endsWith('us') && !w.endsWith('is')) return w.slice(0, -1);
-  return w;
+  if (w.length <= 4 || /[0-9+#]/.test(w) || w.includes('-')) return w;
+  if (w.endsWith('ies') && w.length > 5) return `${w.slice(0, -3)}y`;
+  if (/(ss|us|is)$/.test(w)) return w;
+  for (const suf of SUFFIXES) {
+    if (w.endsWith(suf) && w.length - suf.length >= 4) {
+      let base = w.slice(0, -suf.length);
+      if (/([^aeiou])\1$/.test(base) && !/(ll|ss)$/.test(base)) base = base.slice(0, -1); // running → run
+      return base.replace(/e$/, '');
+    }
+  }
+  return w.replace(/e$/, '');
+}
+
+// 화면에 보여 줄 때는 어간 대신 실제로 가장 많이 쓰인 단어로
+const SURFACE = new Map(); // 어간 → Map(원래 단어 → 횟수)
+function noteSurface(st, raw) {
+  let m = SURFACE.get(st);
+  if (!m) { m = new Map(); SURFACE.set(st, m); }
+  m.set(raw, (m.get(raw) || 0) + 1);
+}
+function surface(term) {
+  return term.split(' ').map((st) => {
+    const m = SURFACE.get(st);
+    if (!m) return st;
+    let best = st;
+    let n = -1;
+    for (const [w, c] of m) if (c > n) { best = w; n = c; }
+    return best;
+  }).join(' ');
+}
+
+// 자주 쓰는 약어 → 풀어 쓴 말 (주제 문구에만 붙여서 찾을 때 둘 다 맞게)
+const ACRONYMS = {
+  moe: 'mixture of experts', llm: 'large language model', llms: 'large language models', kv: 'key value cache',
+  rag: 'retrieval augmented generation', gnn: 'graph neural network', gnns: 'graph neural networks',
+  rl: 'reinforcement learning', rlhf: 'reinforcement learning human feedback', dnn: 'deep neural network',
+  cnn: 'convolutional neural network', vit: 'vision transformer', nlp: 'natural language processing',
+  asr: 'speech recognition', tts: 'text to speech', vlm: 'vision language model', mllm: 'multimodal large language model',
+  ssd: 'solid state drive', nvm: 'non-volatile memory', pm: 'persistent memory', cxl: 'compute express link',
+  rdma: 'remote direct memory access', smartnic: 'smart nic', fpga: 'field programmable gate array',
+  tpu: 'tensor processing unit', os: 'operating system', vm: 'virtual machine', faas: 'serverless function',
+  sgd: 'stochastic gradient descent', gan: 'generative adversarial network', ddp: 'distributed data parallel',
+  peft: 'parameter efficient fine tuning', lora: 'low rank adaptation', sft: 'supervised fine tuning',
+};
+function expandAcronyms(text) {
+  const extra = [];
+  for (const w of String(text || '').toLowerCase().match(/[a-z][a-z0-9]*/g) || []) if (ACRONYMS[w]) extra.push(ACRONYMS[w]);
+  return extra.length ? `${text} ${extra.join(' ')}` : String(text || '');
 }
 
 /** 텍스트 → 단어 + 두 단어 묶음(bigram) */
@@ -43,8 +91,11 @@ function tokens(text) {
   const out = [];
   let prev = null;
   for (const raw of words) {
-    const w = stem(raw.replace(/-+/g, '-'));
-    if (w.length < 2 || STOP.has(w) || STOP.has(raw) || /^\d/.test(w)) { prev = null; continue; }
+    const clean = raw.replace(/-+/g, '-');
+    if (clean.length < 2 || STOP.has(clean) || /^\d/.test(clean)) { prev = null; continue; }
+    const w = stem(clean);
+    if (w.length < 2 || STOP.has(w)) { prev = null; continue; }
+    noteSurface(w, clean);
     out.push(w);
     if (prev) out.push(`${prev} ${w}`);
     prev = w;
@@ -85,12 +136,12 @@ function cosine(a, b) {
 
 /** 주제(query)와 문서들의 유사도. 겹치는 핵심 단어도 함께 돌려준다 */
 function rankBySimilarity(query, docs) {
-  const { vecs } = tfidf([query, ...docs], { maxDfRatio: 0.9 });
+  const { vecs } = tfidf([expandAcronyms(query), ...docs], { maxDfRatio: 0.9 });
   const q = vecs[0];
   return docs.map((_, i) => {
     const v = vecs[i + 1];
     const shared = [...q.keys()].filter((w) => v.has(w) && !w.includes(' ')).sort((x, y) => v.get(y) - v.get(x));
-    return { index: i, score: cosine(q, v), shared: shared.slice(0, 4) };
+    return { index: i, score: cosine(q, v), shared: shared.slice(0, 4).map(surface) };
   }).sort((x, y) => y.score - x.score);
 }
 
@@ -157,9 +208,9 @@ function cluster(texts, { k: kWanted, seed = 7, iterations = 30 } = {}) {
       if (label.some((l) => l.includes(w) || w.includes(l))) continue; // "kv cache" 가 있으면 "cache" 생략
       label.push(w);
     }
-    groups.push({ label, members });
+    groups.push({ label: label.map(surface), members });
   }
   return groups.sort((a, b) => b.members.length - a.members.length);
 }
 
-module.exports = { tokens, tfidf, cosine, rankBySimilarity, cluster };
+module.exports = { tokens, tfidf, cosine, rankBySimilarity, cluster, expandAcronyms, surface, stem };

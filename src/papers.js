@@ -8,7 +8,7 @@ const { app, ipcMain, net } = require('electron');
 const path = require('path');
 const fs = require('fs/promises');
 const crypto = require('crypto');
-const { cluster, rankBySimilarity, tokens } = require('./textsim');
+const { cluster, rankBySimilarity, expandAcronyms } = require('./textsim');
 
 const API = 'https://api.semanticscholar.org/graph/v1/paper/search/bulk';
 const FIELDS = 'title,year,venue,citationCount,abstract,url,externalIds';
@@ -90,31 +90,61 @@ async function venueClusters(req, onWait) {
 }
 
 /** 연구 주제 → 비슷한 논문 (baseline 후보) */
+// 검색어로 보낼 단어: 어간이 아니라 원래 단어 (Semantic Scholar 가 알아서 어미를 처리함)
+const QUERY_STOP = new Set(['a', 'an', 'the', 'of', 'for', 'and', 'or', 'in', 'on', 'to', 'with', 'via', 'using', 'based', 'towards', 'toward', 'efficient', 'new', 'novel']);
+const queryWords = (text) => [...new Set((String(text).toLowerCase().match(/[a-z][a-z0-9+#-]*/g) || [])
+  .filter((w) => w.length > 1 && !QUERY_STOP.has(w)))];
+const phrase = (t) => `"${t.replace(/"/g, '')}"`;
+
 async function similarPapers({ topic, fromYear }, onWait) {
-  const words = [...new Set(tokens(topic).filter((w) => !w.includes(' ')))].slice(0, 8);
-  if (words.length < 1) throw new Error('영어 핵심 단어로 주제를 적어 주세요. 예: LLM serving KV cache memory');
-  const key = `topic-${hashKey(words.join(' '), fromYear)}`;
+  const words = queryWords(topic).slice(0, 10);
+  if (!words.length) throw new Error('영어 핵심 단어로 주제를 적어 주세요. 예: LLM serving KV cache memory');
+  // "speculative decoding, moe" → ["speculative decoding", "moe"]
+  const segments = topic.split(/[,;/|]|\s+and\s+/i).map((t) => queryWords(t).join(' ')).filter(Boolean).slice(0, 3);
+  const key = `topic-${hashKey(words.join(' '), segments.join('|'), fromYear)}`;
   const cached = await cacheGet(key, 86400000); // 하루
   let pool = cached;
   if (!pool) {
-    const year = `${fromYear}-`;
-    const raw = topic.replace(/[^\w\s+#-]/g, ' ').trim();
-    // ① 모든 단어가 들어간 논문(정확), ② 단어 중 하나라도 들어간 논문 중 인용 많은 순(유명한 baseline)
-    const [exact, popular] = [
-      await s2({ query: raw, year, fieldsOfStudy: 'Computer Science', sort: 'citationCount:desc' }, onWait),
-      await s2({ query: words.join(' | '), year, fieldsOfStudy: 'Computer Science', sort: 'citationCount:desc', minCitationCount: '10' }, onWait),
-    ];
+    const base = { year: `${fromYear}-`, fieldsOfStudy: 'Computer Science', sort: 'citationCount:desc' };
+    const queries = [];
+    // ① 모든 단어가 다 들어간 논문 (가장 정확)
+    if (segments.length > 1 || words.length > 1) queries.push({ ...base, query: words.join(' ') });
+    // ② 주제 하나하나: 그 표현 그대로 또는 약어를 풀어 쓴 표현 ("moe" | "mixture of experts")
+    for (const seg of segments) {
+      const expanded = expandAcronyms(seg).slice(seg.length).trim();
+      queries.push({ ...base, query: expanded ? `${phrase(seg)} | ${phrase(expanded)}` : phrase(seg) });
+    }
+    // ③ 단어 중 하나라도 들어간 논문 중 인용 많은 순 (유명한 baseline)
+    queries.push({ ...base, query: words.join(' | '), minCitationCount: '20' });
     const seen = new Set();
-    pool = [...(exact.data || []), ...(popular.data || [])].map(slim)
-      .filter((p) => p.id && p.title && !seen.has(p.id) && seen.add(p.id));
+    pool = [];
+    for (const q of queries) {
+      const d = await s2(q, onWait);
+      for (const p of (d.data || []).slice(0, 600).map(slim)) {
+        if (p.id && p.title && !seen.has(p.id)) { seen.add(p.id); pool.push(p); }
+      }
+    }
     await cacheSet(key, pool);
   }
-  const ranked = rankBySimilarity(topic, pool.map((p) => `${p.title}. ${p.title}. ${p.abstract}`)); // 제목 가중
+  const docs = pool.map((p) => `${p.title}. ${p.title}. ${p.abstract}`); // 제목 가중
+  // 주제 전체와의 유사도, 그리고 쉼표로 나눈 주제 하나하나와의 유사도 중 높은 쪽
+  // (여러 주제를 적었을 때 그중 하나에 딱 맞는 논문도 높게 나오게)
+  const best = new Map(rankBySimilarity(topic, docs).map((r) => [r.index, { ...r, matched: '' }]));
+  if (segments.length > 1) {
+    for (const seg of segments) {
+      for (const r of rankBySimilarity(seg, docs)) {
+        const cur = best.get(r.index);
+        const score = r.score * 0.95;
+        if (score > cur.score) best.set(r.index, { ...r, score, matched: seg });
+      }
+    }
+  }
+  const ranked = [...best.values()].sort((x, y) => y.score - x.score);
   return {
-    words,
+    words: segments.length ? segments : words,
     results: ranked.slice(0, 25).filter((r) => r.score > 0.02).map((r) => {
       const { abstract, ...p } = pool[r.index];
-      return { ...p, score: Math.round(r.score * 1000) / 1000, shared: r.shared, snippet: abstract.slice(0, 260) };
+      return { ...p, score: Math.round(r.score * 1000) / 1000, shared: r.shared, matched: r.matched, snippet: abstract.slice(0, 260) };
     }),
     pool: pool.length,
     cached: !!cached,

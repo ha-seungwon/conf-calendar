@@ -415,7 +415,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .drawer { position: fixed; inset: 0; z-index: 40; pointer-events: none; }
 .drawer-backdrop { position: absolute; inset: 0; background: rgba(10, 12, 20, .35); opacity: 0; transition: opacity .2s; }
 .drawer-panel {
-  position: absolute; top: 10px; right: 10px; bottom: 10px; width: 460px; max-width: calc(100vw - 20px);
+  position: absolute; right: 10px; bottom: 10px; width: 460px; max-width: calc(100vw - 20px);
+  /* Windows: 오른쪽 위 창 버튼(최소화·최대화·닫기) 아래에서 시작. 맥은 버튼이 왼쪽이라 10px */
+  top: calc(env(titlebar-area-y, 0px) + env(titlebar-area-height, 0px) + 10px);
   background: var(--surface); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow-lg);
   transform: translateX(calc(100% + 20px)); visibility: hidden;
   transition: transform .26s cubic-bezier(.2, .8, .2, 1), visibility 0s linear .26s;
