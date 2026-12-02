@@ -40,6 +40,15 @@ contextBridge.exposeInMainWorld('api', {
   },
   showWindow: () => ipcRenderer.invoke('win:show'),
   setTrayTip: (text) => ipcRenderer.invoke('tray:tip', text),
+  papers: {
+    clusters: (req) => ipcRenderer.invoke('papers:clusters', req),
+    similar: (req) => ipcRenderer.invoke('papers:similar', req),
+    onWait: (cb) => {
+      const handler = (_e, info) => cb(info);
+      ipcRenderer.on('papers:wait', handler);
+      return () => ipcRenderer.removeListener('papers:wait', handler);
+    },
+  },
   updateState: () => ipcRenderer.invoke('update:state'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),

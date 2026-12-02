@@ -272,6 +272,7 @@ function setData(payload) {
   state.fetchedAt = payload.fetchedAt || null;
   state.source = payload.source;
   state.confByKey = new Map(state.conferences.map((c) => [c.key, c]));
+  venueIndex = null;
   state.events = buildEvents(state.conferences);
   state.byId = new Map(state.events.map((e) => [e.id, e]));
   buildMine();
@@ -371,6 +372,7 @@ function openMineEditor(m, dayN) {
         <label class="field"><span>시간 <em>비우면 하루 종일</em></span><input type="time" name="time" value="${esc(base.time)}" ${base.endDate ? 'disabled' : ''}></label>
         <div class="field"><span>색</span><div class="sw-row">${swatches}</div></div>
         <label class="field"><span>메모</span><textarea name="memo" rows="5" maxlength="5000" placeholder="장소, 링크, 할 일 등">${esc(base.memo)}</textarea></label>
+        ${topicFinderHtml()}
         ${m && m.recurring ? '<p class="form-note">구글의 반복 일정이에요. 여기서 바꾸거나 지우면 이 날짜 하나만 바뀌어요.</p>' : ''}
         ${m && m.synced ? '<p class="form-note">색은 이 앱에서만 바뀌고, 나머지는 구글 캘린더에도 반영돼요.</p>' : ''}
         <p class="form-error" hidden></p>
@@ -868,6 +870,7 @@ function renderDrawer() {
         ${tls}
       </section>
       ${planSectionHtml(c, ed)}
+      ${paperClusterHtml(c, ed)}
       <section class="d-sec">
         <h4>학회 개최</h4>
         <div class="kv">${ICON.cal}<span style="flex:1">${dateLine}</span>${confDd ? `<span class="dd ${confDd.cls}">${confDd.text}</span>` : ''}</div>
@@ -1009,6 +1012,188 @@ async function deletePlan(btn) {
   renderDrawer();
   toast(`계획 일정 ${removed.length}개를 지웠어요`, {
     action: '되돌리기', ms: 6000, onAction: () => persistMine(state.myEvents.concat(removed)).then(renderDrawer),
+  });
+}
+
+/* ════════════════ 논문: 지난 학회 주제 묶음 · 비슷한 논문 찾기 ════════════════ */
+// 데이터: Semantic Scholar (메인 프로세스에서 가져오고 캐시). 보내는 것은 학회 이름·연도 또는 입력한 주제뿐.
+state.paperJobs = new Map(); // `${key}|${year}` → { status: 'loading'|'done'|'error', data, error, wait }
+state.paperOpen = new Set(); // 펼친 묶음
+const normVenue = (s) => String(s || '').toLowerCase().replace(/^(proceedings of( the)?|the)\s+/g, '')
+  .replace(/\b(ieee|acm|usenix|international|annual|conference|symposium|on|of|the|and|in)\b/g, ' ')
+  .replace(/[^a-z0-9]+/g, ' ').trim();
+let venueIndex = null;
+function confForVenue(venue) {
+  if (!venue) return null;
+  if (!venueIndex) {
+    venueIndex = [];
+    for (const c of state.conferences) {
+      for (const name of [c.description, c.title]) {
+        const n = normVenue(name);
+        if (n.length >= 3) venueIndex.push([n, c]);
+      }
+    }
+  }
+  const v = normVenue(venue);
+  if (!v) return null;
+  const exact = venueIndex.find(([n]) => n === v);
+  if (exact) return exact[1];
+  const near = venueIndex.find(([n]) => n.length > 12 && v.length > 12 && (n.includes(v) || v.includes(n)));
+  return near ? near[1] : null;
+}
+const isHeld = (ed) => (ed.end ? dayNumOfYmd(ed.end) < state.today : ed.year < partsOfDay(state.today).y);
+
+function paperClusterHtml(c, ed) {
+  if (!isHeld(ed)) return '';
+  const jobKey = `${c.key}|${ed.year}`;
+  const job = state.paperJobs.get(jobKey);
+  let body;
+  if (!job) {
+    body = `<div class="paper-cta"><span>${esc(c.title)} ${ed.year}에 발표된 논문을 주제별로 묶어 보여 드려요.</span>
+      <button class="btn ghost small" data-papers="${esc(jobKey)}">논문 주제 보기</button></div>`;
+  } else if (job.status === 'loading') {
+    body = `<div class="paper-cta"><span class="loading-dot"></span><span>논문 불러오고 분석하는 중…${job.wait ? ` (서버가 바빠서 다시 시도 중 ${job.wait}/7)` : ''}</span></div>`;
+  } else if (job.status === 'error') {
+    body = `<div class="paper-cta err"><span>${esc(job.error)}</span><button class="btn ghost small" data-papers="${esc(jobKey)}">다시 시도</button></div>`;
+  } else if (!job.data.total) {
+    body = '<div class="paper-cta"><span>Semantic Scholar에서 이 회차 논문을 찾지 못했어요.</span></div>';
+  } else {
+    const d = job.data;
+    const max = Math.max(...d.clusters.map((g) => g.size));
+    body = `<div class="paper-sum">논문 ${d.total}편 · 주제 ${d.clusters.length}개${d.total >= 2000 ? ' (앞 2000편 기준)' : ''}</div>
+      <div class="clusters">${d.clusters.map((g, i) => {
+        const open = state.paperOpen.has(`${jobKey}#${i}`);
+        return `<div class="cl ${open ? 'open' : ''}">
+          <button class="cl-head" data-cl="${esc(jobKey)}#${i}">
+            <span class="cl-label">${g.label.map((w) => `<b>${esc(w)}</b>`).join('')}</span>
+            <span class="cl-bar"><i style="width:${Math.round((g.size / max) * 100)}%"></i></span>
+            <span class="cl-n">${g.size}편</span>
+          </button>
+          ${open ? `<div class="cl-papers">${g.papers.slice(0, 15).map((p) => `<button class="pp" data-open="${esc(p.url)}" title="Semantic Scholar에서 열기">
+              <span class="pp-t">${esc(p.title)}</span><span class="pp-c">인용 ${p.cites.toLocaleString()}</span></button>`).join('')}
+            ${g.size > 15 ? `<div class="pp-more">인용 많은 15편만 보여요 (전체 ${g.size}편)</div>` : ''}</div>` : ''}
+        </div>`;
+      }).join('')}</div>
+      <div class="paper-src">자료: Semantic Scholar · 주제 이름은 제목·초록에서 자동으로 뽑은 단어예요</div>`;
+  }
+  return `<section class="d-sec"><h4>발표 논문 주제 · ${ed.year}</h4>${body}</section>`;
+}
+
+async function loadClusters(jobKey) {
+  const [key, year] = [jobKey.slice(0, jobKey.lastIndexOf('|')), Number(jobKey.slice(jobKey.lastIndexOf('|') + 1))];
+  const c = state.confByKey.get(key);
+  if (!c) return;
+  state.paperJobs.set(jobKey, { status: 'loading' });
+  renderDrawer();
+  try {
+    const data = await window.api.papers.clusters({ id: jobKey, names: [c.title, c.description].filter(Boolean), year });
+    state.paperJobs.set(jobKey, { status: 'done', data });
+  } catch (e) {
+    state.paperJobs.set(jobKey, { status: 'error', error: cleanErr(e) });
+  }
+  renderDrawer();
+}
+
+// 일정 추가 화면: 연구 주제 → baseline 후보 논문
+function topicFinderHtml() {
+  const y = partsOfDay(state.today).y;
+  return `<details class="topic-finder">
+      <summary>📚 연구 주제로 baseline 논문 찾기</summary>
+      <div class="tf-body">
+        <div class="tf-row">
+          <input name="topic" maxlength="300" placeholder="영어 핵심 단어로 적어 주세요. 예: LLM serving KV cache memory management">
+          <select name="fromYear">${[3, 5, 8].map((n) => `<option value="${y - n}" ${n === 5 ? 'selected' : ''}>${y - n}년부터</option>`).join('')}</select>
+          <button type="button" class="btn ghost small" data-find-papers>찾기</button>
+        </div>
+        <p class="tf-note">입력한 주제 문구만 논문 검색을 위해 Semantic Scholar로 보내요. 유사도는 주제와 논문 제목·초록의 단어가 얼마나 겹치는지로 계산해요.</p>
+        <div class="tf-results"></div>
+      </div>
+    </details>`;
+}
+
+function simLabel(score) {
+  if (score >= 0.22) return ['high', '높음'];
+  if (score >= 0.12) return ['mid', '보통'];
+  return ['low', '낮음'];
+}
+
+async function findPapers(btn) {
+  const form = btn.closest('form');
+  const box = $('.tf-results', form);
+  const topic = form.topic.value.trim();
+  if (topic.length < 3) { box.innerHTML = '<p class="form-error">주제를 조금 더 자세히 적어 주세요.</p>'; return; }
+  const id = `topic-${Date.now()}`;
+  btn.disabled = true;
+  box.dataset.job = id;
+  box.innerHTML = '<div class="paper-cta"><span class="loading-dot"></span><span>비슷한 논문 찾는 중…</span></div>';
+  try {
+    const r = await window.api.papers.similar({ id, topic, fromYear: Number(form.fromYear.value) });
+    if (box.dataset.job !== id) return;
+    if (!r.results.length) {
+      box.innerHTML = '<p class="tf-note">비슷한 논문을 찾지 못했어요. 단어를 바꾸거나 범위를 넓혀 보세요.</p>';
+      return;
+    }
+    // 정렬: 주제 유사도가 기본, 등급 있는 학회 논문과 많이 인용된 논문에 약간 가산 (baseline 으로 쓰기 좋은 순)
+    const rankOf = (p) => p.score + (confForVenue(p.venue) ? 0.03 : 0) + 0.012 * Math.log10(1 + p.cites);
+    r.results.sort((x, y) => rankOf(y) - rankOf(x));
+    box.innerHTML = `<div class="tf-head">검색어 <b>${r.words.map(esc).join(', ')}</b> · 후보 ${r.pool}편 중 비슷한 순 (주요 학회·인용 수 반영)</div>
+      ${r.results.map((p, i) => {
+        const [cls, label] = simLabel(p.score);
+        const conf = confForVenue(p.venue);
+        const memoLine = `• ${p.title} (${p.venue || 'preprint'}${p.year ? ` ${p.year}` : ''}) ${p.url}`;
+        return `<div class="tf-item">
+          <div class="tf-sim ${cls}" title="코사인 유사도 ${p.score}"><b>${Math.round(p.score * 100)}</b><span>${label}</span></div>
+          <div class="tf-main">
+            <button type="button" class="tf-title" data-open="${esc(p.url)}">${esc(p.title)}</button>
+            <div class="tf-meta">${esc(p.venue || 'preprint')}${p.year ? ` · ${p.year}` : ''} · 인용 ${p.cites.toLocaleString()}
+              ${conf ? gradeBadge(conf, state.crit) : ''}${i < 3 && p.cites >= 50 ? '<span class="tf-tag">baseline 추천</span>' : ''}</div>
+            ${p.shared.length ? `<div class="tf-shared">겹치는 단어: ${p.shared.map(esc).join(', ')}</div>` : ''}
+          </div>
+          <button type="button" class="btn ghost small" data-add-memo="${esc(memoLine)}" title="메모에 이 논문 추가">+ 메모</button>
+        </div>`;
+      }).join('')}
+      <div class="paper-src">자료: Semantic Scholar · "baseline 추천"은 상위 3편 중 인용 50회 이상인 논문</div>`;
+  } catch (e) {
+    if (box.dataset.job === id) box.innerHTML = `<p class="form-error">${esc(cleanErr(e))}</p>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function bindPapers() {
+  window.api.papers.onWait(({ id, attempt }) => {
+    const job = state.paperJobs.get(id);
+    if (job && job.status === 'loading') { job.wait = attempt; renderDrawer(); return; }
+    const box = document.querySelector(`.tf-results[data-job="${CSS.escape(id)}"]`);
+    if (box) box.innerHTML = `<div class="paper-cta"><span class="loading-dot"></span><span>비슷한 논문 찾는 중… (서버가 바빠서 다시 시도 중 ${attempt}/7)</span></div>`;
+  });
+  $('#drawer').addEventListener('click', (e) => {
+    const pj = e.target.closest('[data-papers]');
+    if (pj) { loadClusters(pj.dataset.papers); return; }
+    const cl = e.target.closest('[data-cl]');
+    if (cl) {
+      const k = cl.dataset.cl;
+      if (state.paperOpen.has(k)) state.paperOpen.delete(k); else state.paperOpen.add(k);
+      renderDrawer();
+      return;
+    }
+    const fp = e.target.closest('[data-find-papers]');
+    if (fp) { findPapers(fp); return; }
+    const am = e.target.closest('[data-add-memo]');
+    if (am) {
+      const memo = am.closest('form').memo;
+      if (!memo.value.includes(am.dataset.addMemo)) memo.value = `${memo.value.trim()}${memo.value.trim() ? '\n' : ''}${am.dataset.addMemo}`.slice(0, 5000);
+      am.textContent = '✓ 추가됨';
+      am.disabled = true;
+    }
+  });
+  // 주제 입력창에서 Enter → 찾기 (일정 저장 대신)
+  $('#drawer').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.name === 'topic') {
+      e.preventDefault();
+      const b = e.target.closest('form').querySelector('[data-find-papers]');
+      if (b && !b.disabled) findPapers(b);
+    }
   });
 }
 
@@ -1774,6 +1959,7 @@ async function init() {
   bindUpdates();
   bindGoogle();
   bindAlerts();
+  bindPapers();
   $('#feedbackBtn').addEventListener('click', openFeedback);
   try { state.myEvents = await window.api.loadMine(); } catch { state.myEvents = []; }
   window.api.onMineChanged((list) => setMine(list)); // 구글에서 바뀐 일정

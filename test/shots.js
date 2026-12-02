@@ -133,6 +133,36 @@ async function takeShots(win, dir) {
   await shot('14-plan-done');
   report.plan = await js(`state.myEvents.filter((m) => m.plan).map((m) => m.date + ' ' + (m.time || '종일') + ' ' + m.title)`);
   await js(`closeDrawer()`);
+  // 지난 학회 논문 주제 묶음 (실제 Semantic Scholar 호출)
+  report.clusters = await js(`(async () => {
+    const c = state.confByKey.get('SE/osdi');
+    const ed = c.editions.find((e) => e.year === 2024);
+    openDetail(c, ed);
+    document.querySelector('[data-papers]').click();
+    const key = c.key + '|2024';
+    for (let i = 0; i < 120; i++) { await new Promise((r) => setTimeout(r, 1000)); const j = state.paperJobs.get(key); if (j && j.status !== 'loading') break; }
+    const j = state.paperJobs.get(key);
+    if (!j || j.status !== 'done') return { status: j && j.status, error: j && j.error };
+    const first = document.querySelector('[data-cl]'); if (first) first.click();
+    return { total: j.data.total, venue: j.data.venue, clusters: j.data.clusters.map((g) => g.size + ' ' + g.label.join(' · ')) };
+  })()`);
+  await shot('15-clusters');
+  // 일정 추가 → 연구 주제로 baseline 논문 찾기
+  report.similar = await js(`(async () => {
+    closeDrawer();
+    openMineEditor(null, state.today + 1);
+    const f = document.querySelector('#mineForm');
+    f.querySelector('.topic-finder').open = true;
+    f.topic.value = 'LLM serving KV cache memory management';
+    f.querySelector('[data-find-papers]').click();
+    const box = f.querySelector('.tf-results');
+    for (let i = 0; i < 120; i++) { await new Promise((r) => setTimeout(r, 1000)); if (box.querySelector('.tf-item, .form-error, .tf-note')) break; }
+    const items = [...box.querySelectorAll('.tf-item')].slice(0, 8).map((el) => el.querySelector('.tf-sim b').textContent + ' ' + el.querySelector('.tf-sim span').textContent + ' | ' + el.querySelector('.tf-title').textContent.slice(0, 70) + ' | ' + el.querySelector('.tf-meta').textContent.replace(/\\s+/g, ' ').trim().slice(0, 80));
+    const add = box.querySelector('[data-add-memo]'); if (add) add.click();
+    return { head: (box.querySelector('.tf-head') || box).textContent.trim().slice(0, 120), items, memo: f.memo.value.slice(0, 160) };
+  })()`);
+  await shot('16-similar');
+  await js(`closeDrawer()`);
   report.google = await js(`window.api.google.status()`);
   await js(`document.querySelector('[data-g="setup"]').click()`);
   await shot('9-google-setup');

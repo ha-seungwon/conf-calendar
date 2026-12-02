@@ -26,6 +26,7 @@ ipcMain.handle = (channel, fn) => rawHandle(channel, (e, ...args) => {
 const fs = require('fs/promises');
 const { SOURCE_URL, normalize } = require('./src/data');
 const mineStore = require('./src/mine-store');
+const papers = require('./src/papers');
 
 const BUNDLED = path.join(__dirname, 'data', 'allconf.snapshot.yml');
 const cacheDir = () => path.join(app.getPath('userData'), 'cache');
@@ -296,6 +297,7 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler((_wc, perm) => allow.has(perm));
   createWindow();
   mineStore.setup(() => win);
+  papers.setup(() => win);
   setupAutoUpdate();
   updateTray();
   applyAutostart();
